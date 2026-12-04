@@ -384,10 +384,23 @@ extension Insecure.RSA {
         public var publicKey: NIOSSHPublicKeyProtocol {
             _publicKey
         }
-        
+
+        /// Built once and shared: BoringSSL caches Montgomery and blinding state
+        /// on it, and documents RSA_sign / RSA_private_decrypt as safe to call
+        /// concurrently. Carries CRT values when the key was built with them.
+        private let context: OpaquePointer?
+
         public init(privateExponent: UnsafeMutablePointer<BIGNUM>, publicExponent: UnsafeMutablePointer<BIGNUM>, modulus: UnsafeMutablePointer<BIGNUM>) {
+            let publicKey = PublicKey(publicExponent: publicExponent, modulus: modulus)
             self.privateExponent = privateExponent
-            self._publicKey = PublicKey(publicExponent: publicExponent, modulus: modulus)
+            self._publicKey = publicKey
+            self.context = Self.makeContext(publicKey: publicKey, privateExponent: privateExponent, crt: nil)
+        }
+
+        private init(privateExponent: UnsafeMutablePointer<BIGNUM>, publicKey: PublicKey, context: OpaquePointer?) {
+            self.privateExponent = privateExponent
+            self._publicKey = publicKey
+            self.context = context
         }
 
         /// Construct an RSA private key from raw, big-endian Data
@@ -397,10 +410,10 @@ extension Insecure.RSA {
         /// key packet for GPG agent forwarding) and doesn't have
         /// access to BoringSSL's BIGNUM type directly.
         ///
-        /// CRT parameters (dp, dq, qInv) are deliberately not exposed
-        /// here — BoringSSL falls back to plain `m^d mod n` when they
-        /// aren't set, which is slower but produces identical
-        /// signatures and matches what OpenPGP secret keys carry.
+        /// Without CRT parameters BoringSSL falls back to plain
+        /// `m^d mod n`, which is slower but produces identical
+        /// signatures and matches what OpenPGP secret keys carry. Use
+        /// the overload taking the primes when they are available.
         ///
         /// - Parameters:
         ///   - modulus: `n` as big-endian bytes, leading zeros allowed
@@ -425,8 +438,149 @@ extension Insecure.RSA {
             )
         }
 
+        /// As ``init(modulus:publicExponent:privateExponent:)``, plus the
+        /// PKCS#1 CRT values, so signing and decryption use the CRT path.
+        /// Values that fail BoringSSL's `RSA_check_key` are dropped and the
+        /// key falls back to plain `m^d mod n`. Throws only if BoringSSL cannot
+        /// allocate the key.
+        ///
+        /// - Parameters:
+        ///   - prime1: `p`.
+        ///   - prime2: `q`.
+        ///   - exponent1: `d mod (p-1)`.
+        ///   - exponent2: `d mod (q-1)`.
+        ///   - coefficient: `q^-1 mod p`.
+        public convenience init<M: DataProtocol, E: DataProtocol, D: DataProtocol>(
+            modulus: M,
+            publicExponent: E,
+            privateExponent: D,
+            prime1: Data,
+            prime2: Data,
+            exponent1: Data,
+            exponent2: Data,
+            coefficient: Data
+        ) throws {
+            let components = [Array(modulus), Array(publicExponent), Array(privateExponent)].map {
+                CCryptoBoringSSL_BN_bin2bn($0, $0.count, nil)
+            }
+            guard let modulusBN = components[0], let publicExponentBN = components[1],
+                  let privateExponentBN = components[2] else {
+                components.forEach { CCryptoBoringSSL_BN_clear_free($0) }
+                throw RSAError(message: "Failed to convert RSA key components to BIGNUM")
+            }
+            let publicKey = PublicKey(publicExponent: publicExponentBN, modulus: modulusBN)
+            let crt = CRTParameters(
+                p: prime1, q: prime2, dmp1: exponent1, dmq1: exponent2, iqmp: coefficient
+            )
+            var context = crt.flatMap {
+                Self.makeContext(publicKey: publicKey, privateExponent: privateExponentBN, crt: $0)
+            }
+            if let crtContext = context, CCryptoBoringSSL_RSA_check_key(crtContext) != 1 {
+                // The failure is handled here; leave no stale entry on this thread's error queue.
+                CCryptoBoringSSL_ERR_clear_error()
+                CCryptoBoringSSL_RSA_free(crtContext)
+                context = nil
+            }
+            // A nil context would fail every later sign or decrypt on this key.
+            guard let finalContext = context
+                ?? Self.makeContext(publicKey: publicKey, privateExponent: privateExponentBN, crt: nil) else {
+                CCryptoBoringSSL_BN_clear_free(privateExponentBN)
+                throw RSAError(message: "Failed to assemble RSA context")
+            }
+            self.init(privateExponent: privateExponentBN, publicKey: publicKey, context: finalContext)
+        }
+
+        /// Owns a key's CRT BIGNUMs.
+        private final class CRTParameters {
+            let p: UnsafeMutablePointer<BIGNUM>
+            let q: UnsafeMutablePointer<BIGNUM>
+            let dmp1: UnsafeMutablePointer<BIGNUM>
+            let dmq1: UnsafeMutablePointer<BIGNUM>
+            let iqmp: UnsafeMutablePointer<BIGNUM>
+
+            init?(p: Data, q: Data, dmp1: Data, dmq1: Data, iqmp: Data) {
+                let values = [p, q, dmp1, dmq1, iqmp].map { data -> UnsafeMutablePointer<BIGNUM>? in
+                    let bytes = Array(data)
+                    return bytes.isEmpty ? nil : CCryptoBoringSSL_BN_bin2bn(bytes, bytes.count, nil)
+                }
+                guard let p = values[0], let q = values[1], let dmp1 = values[2],
+                      let dmq1 = values[3], let iqmp = values[4] else {
+                    values.forEach { CCryptoBoringSSL_BN_clear_free($0) }
+                    return nil
+                }
+                self.p = p
+                self.q = q
+                self.dmp1 = dmp1
+                self.dmq1 = dmq1
+                self.iqmp = iqmp
+            }
+
+            deinit {
+                [p, q, dmp1, dmq1, iqmp].forEach { CCryptoBoringSSL_BN_clear_free($0) }
+            }
+        }
+
+        /// A BoringSSL context over copies of the key, for the caller to free;
+        /// nil if it cannot be assembled.
+        private static func makeContext(
+            publicKey: PublicKey,
+            privateExponent: UnsafeMutablePointer<BIGNUM>,
+            crt: CRTParameters?
+        ) -> OpaquePointer? {
+            guard let context = CCryptoBoringSSL_RSA_new() else {
+                return nil
+            }
+            guard setCopies(of: [publicKey.modulus, publicKey.publicExponent, privateExponent], {
+                CCryptoBoringSSL_RSA_set0_key(context, $0[0], $0[1], $0[2])
+            }) else {
+                CCryptoBoringSSL_RSA_free(context)
+                return nil
+            }
+            if let crt {
+                guard setCopies(of: [crt.p, crt.q], {
+                    CCryptoBoringSSL_RSA_set0_factors(context, $0[0], $0[1])
+                }), setCopies(of: [crt.dmp1, crt.dmq1, crt.iqmp], {
+                    CCryptoBoringSSL_RSA_set0_crt_params(context, $0[0], $0[1], $0[2])
+                }) else {
+                    CCryptoBoringSSL_RSA_free(context)
+                    return nil
+                }
+            }
+            return context
+        }
+
+        /// Hands copies of `values` to a BoringSSL `set0` setter, which owns them only once
+        /// it returns 1; any copy it did not take is freed here.
+        private static func setCopies(
+            of values: [UnsafeMutablePointer<BIGNUM>],
+            _ set: ([UnsafeMutablePointer<BIGNUM>]) -> Int32
+        ) -> Bool {
+            let copies = values.compactMap { CCryptoBoringSSL_BN_dup($0) }
+            guard copies.count == values.count, set(copies) == 1 else {
+                copies.forEach { CCryptoBoringSSL_BN_clear_free($0) }
+                return false
+            }
+            return true
+        }
+
+        /// The cached context, or a temporary plain one (for the caller to free) when building
+        /// it at init failed, so a key outlives a transient allocation failure.
+        private func usableContext() -> (context: OpaquePointer, isTemporary: Bool)? {
+            if let context {
+                return (context, false)
+            }
+            return Self.makeContext(publicKey: _publicKey, privateExponent: privateExponent, crt: nil)
+                .map { ($0, true) }
+        }
+
+        /// Whether signing takes BoringSSL's CRT path.
+        internal var usesCRT: Bool {
+            context.map { CCryptoBoringSSL_RSA_get0_p($0) != nil } ?? false
+        }
+
         deinit {
             CCryptoBoringSSL_BN_free(privateExponent)
+            CCryptoBoringSSL_RSA_free(context)
         }
         
         public init(bits: Int = 2047, publicExponent e: BigUInt = 65537) {
@@ -445,11 +599,13 @@ extension Insecure.RSA {
             CCryptoBoringSSL_BN_free(generator)
             CCryptoBoringSSL_BN_free(group)
             
-            self.privateExponent = privateKey
-            self._publicKey = .init(
+            let rsaPublicKey = PublicKey(
                 publicExponent: e,
                 modulus: publicKey
             )
+            self.privateExponent = privateKey
+            self._publicKey = rsaPublicKey
+            self.context = Self.makeContext(publicKey: rsaPublicKey, privateExponent: privateKey, crt: nil)
         }
         
         /// Hash algorithm for RSA signing
@@ -463,25 +619,10 @@ extension Insecure.RSA {
         }
 
         public func signature<D: DataProtocol>(for message: D, hashAlgorithm: HashAlgorithm) throws -> Signature {
-            let context = CCryptoBoringSSL_RSA_new()
-            defer { CCryptoBoringSSL_RSA_free(context) }
-
-            // Copy, so that our local `self.modulus` isn't freed by RSA_free
-            let modulus = CCryptoBoringSSL_BN_new()!
-            let publicExponent = CCryptoBoringSSL_BN_new()!
-            let privateExponent = CCryptoBoringSSL_BN_new()!
-
-            CCryptoBoringSSL_BN_copy(modulus, self._publicKey.modulus)
-            CCryptoBoringSSL_BN_copy(publicExponent, self._publicKey.publicExponent)
-            CCryptoBoringSSL_BN_copy(privateExponent, self.privateExponent)
-            guard CCryptoBoringSSL_RSA_set0_key(
-                context,
-                modulus,
-                publicExponent,
-                privateExponent
-            ) == 1 else {
+            guard case let (context, isTemporary)? = usableContext() else {
                 throw CitadelError.signingError
             }
+            defer { if isTemporary { CCryptoBoringSSL_RSA_free(context) } }
 
             // Compute hash based on algorithm
             let hash: [UInt8]
@@ -612,32 +753,10 @@ extension Insecure.RSA {
                 throw CitadelError.signingError
             }
 
-            let context = CCryptoBoringSSL_RSA_new()
-            defer { CCryptoBoringSSL_RSA_free(context) }
-
-            // Same defensive-copy pattern as signature(for:hashAlgorithm:):
-            // RSA_free will drop these BIGNUMs, but the receiver's
-            // stored modulus/publicExponent/privateExponent are still
-            // needed after this call returns. We never set CRT params
-            // (dp, dq, qInv) — BoringSSL falls back to plain
-            // m^d mod n in their absence, which is slower but correct
-            // and matches what's available from an OpenPGP secret key
-            // (which doesn't carry CRT params at the wire level).
-            let modulus = CCryptoBoringSSL_BN_new()!
-            let publicExponent = CCryptoBoringSSL_BN_new()!
-            let privateExponent = CCryptoBoringSSL_BN_new()!
-
-            CCryptoBoringSSL_BN_copy(modulus, self._publicKey.modulus)
-            CCryptoBoringSSL_BN_copy(publicExponent, self._publicKey.publicExponent)
-            CCryptoBoringSSL_BN_copy(privateExponent, self.privateExponent)
-            guard CCryptoBoringSSL_RSA_set0_key(
-                context,
-                modulus,
-                publicExponent,
-                privateExponent
-            ) == 1 else {
+            guard case let (context, isTemporary)? = usableContext() else {
                 throw CitadelError.signingError
             }
+            defer { if isTemporary { CCryptoBoringSSL_RSA_free(context) } }
 
             let digestBytes = Array(digest)
             let out = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
@@ -678,10 +797,8 @@ extension Insecure.RSA {
         /// session key — `gcry_pk_decrypt` does the same thing
         /// internally for the agent's PKDECRYPT verb.
         ///
-        /// CRT parameters (dp/dq/qInv) aren't required: BoringSSL
-        /// falls back to the slower-but-correct `m^d mod n` path when
-        /// they're absent, which matches the OpenPGP secret-key
-        /// material we ship in (modulus + private exponent).
+        /// Uses the CRT path when the key carries CRT parameters, and
+        /// plain `m^d mod n` otherwise (OpenPGP secret keys).
         ///
         /// - Parameter ciphertext: The RSA ciphertext, exactly
         ///   `modulus_byte_length` bytes (big-endian, left-padded with
@@ -690,27 +807,10 @@ extension Insecure.RSA {
         ///   ciphertext can't be unpadded or BoringSSL refuses the
         ///   operation (modulus mismatch, invalid PKCS#1 framing, …).
         public func decryptPKCS1v15<C: DataProtocol>(_ ciphertext: C) throws -> Data {
-            let context = CCryptoBoringSSL_RSA_new()
-            defer { CCryptoBoringSSL_RSA_free(context) }
-
-            // Same defensive copy pattern as the precomputed-digest
-            // signing path: RSA_free will drop these, but our stored
-            // BIGNUMs must survive after this call returns.
-            let modulus = CCryptoBoringSSL_BN_new()!
-            let publicExponent = CCryptoBoringSSL_BN_new()!
-            let privateExponent = CCryptoBoringSSL_BN_new()!
-
-            CCryptoBoringSSL_BN_copy(modulus, self._publicKey.modulus)
-            CCryptoBoringSSL_BN_copy(publicExponent, self._publicKey.publicExponent)
-            CCryptoBoringSSL_BN_copy(privateExponent, self.privateExponent)
-            guard CCryptoBoringSSL_RSA_set0_key(
-                context,
-                modulus,
-                publicExponent,
-                privateExponent
-            ) == 1 else {
+            guard case let (context, isTemporary)? = usableContext() else {
                 throw RSAError(message: "Failed to assemble RSA context for decrypt")
             }
+            defer { if isTemporary { CCryptoBoringSSL_RSA_free(context) } }
 
             let modSize = Int(CCryptoBoringSSL_RSA_size(context))
             let inBytes = Array(ciphertext)
