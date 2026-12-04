@@ -14,7 +14,8 @@ import CSntrup761
 ///   where K is encoded as an SSH string, matching OpenSSH's hybrid KEM format.
 ///
 /// No platform availability restriction — sntrup761 is pure C.
-public struct Sntrup761X25519Sha512: NIOSSHKeyExchangeAlgorithmProtocol {
+/// Preparable: its init only generates keys, so a client builds it off the event loop.
+public struct Sntrup761X25519Sha512: NIOSSHPreparableKeyExchangeAlgorithm {
     public static let keyExchangeInitMessageId: UInt8 = 30
     public static let keyExchangeReplyMessageId: UInt8 = 31
     public static let keyExchangeAlgorithmNames: [Substring] = ["sntrup761x25519-sha512@openssh.com"]

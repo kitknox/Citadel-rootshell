@@ -13,7 +13,7 @@ import CryptoKit
 ///
 /// Requires iOS 26+ / macOS 26+ for CryptoKit MLKEM768 support.
 @available(iOS 26, macOS 26, macCatalyst 26, visionOS 26, *)
-public struct MLKem768X25519Sha256: NIOSSHKeyExchangeAlgorithmProtocol {
+public struct MLKem768X25519Sha256: NIOSSHPreparableKeyExchangeAlgorithm {
     public static let keyExchangeInitMessageId: UInt8 = 30
     public static let keyExchangeReplyMessageId: UInt8 = 31
     public static let keyExchangeAlgorithmNames: [Substring] = ["mlkem768x25519-sha256"]
