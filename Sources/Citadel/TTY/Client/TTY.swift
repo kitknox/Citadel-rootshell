@@ -100,19 +100,26 @@ public struct TTYStdinWriter: Sendable {
     /// the channel's serial event loop while eliminating Swift Concurrency hops and
     /// head-of-line promise blocking between consecutive keystrokes.
     public func writeImmediate(_ buffer: ByteBuffer) {
+        writeImmediate(buffer, promise: nil)
+    }
+
+    /// Like `writeImmediate(_:)`, completing `promise` once the bytes have left
+    /// the child channel for the connection, after any wait for window space.
+    /// A global request sent after that is ordered behind these bytes.
+    public func writeImmediate(_ buffer: ByteBuffer, promise: EventLoopPromise<Void>?) {
         let data = SSHChannelData(type: .channel, data: .byteBuffer(buffer))
         if channel.eventLoop.inEventLoop {
-            channel.writeAndFlush(data, promise: nil)
+            channel.writeAndFlush(data, promise: promise)
         } else {
             #if canImport(NIOTransportServices)
             if let qosLoop = channel.eventLoop as? QoSEventLoop {
                 qosLoop.execute(qos: .userInteractive) { [channel] in
-                    channel.writeAndFlush(data, promise: nil)
+                    channel.writeAndFlush(data, promise: promise)
                 }
                 return
             }
             #endif
-            channel.writeAndFlush(data, promise: nil)
+            channel.writeAndFlush(data, promise: promise)
         }
     }
 

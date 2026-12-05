@@ -578,4 +578,26 @@ public final class SSHClient {
         logger.debug("Keepalive response received, RTT: \(rttSeconds)s")
         return rttSeconds
     }
+
+    /// Sends `keepalive@openssh.com` and succeeds on any reply from the server: success, a
+    /// refusal, or SSH_MSG_UNIMPLEMENTED. Replies come in order, so each proves the server read
+    /// everything written before the request. Fails only with the connection; no timeout.
+    public func keepaliveReply() -> EventLoopFuture<Void> {
+        eventLoop.flatSubmit { [eventLoop, sshHandler = self.session.sshHandler] in
+            let promise = eventLoop.makePromise(of: ByteBuffer?.self)
+            sshHandler.value.sendCustomGlobalRequest(
+                name: "keepalive@openssh.com",
+                wantReply: true,
+                data: nil,
+                promise: promise
+            )
+            return promise.futureResult.map { _ in }.flatMapErrorThrowing { error in
+                if let error = error as? NIOSSHError,
+                   error.type == .globalRequestRefused || error.type == .remotePeerDoesNotSupportMessage {
+                    return
+                }
+                throw error
+            }
+        }
+    }
 }
