@@ -152,7 +152,7 @@ final class MLDSA44Ed25519Tests: XCTestCase {
     }
 
     func testPureMLDSA65SeedRoundTripAndSignVerify() throws {
-        guard #available(macOS 26, *) else { throw XCTSkip("CryptoKit MLDSA requires macOS 26") }
+        guard #available(macOS 26, iOS 26, macCatalyst 26, visionOS 26, *) else { throw XCTSkip("CryptoKit MLDSA requires OS 26") }
         let key = try MLDSA65SSH.PrivateKey()
         XCTAssertEqual(key.seedRepresentation.count, 32)
         XCTAssertEqual(key.mldsaPublicKey.rawRepresentation.count, 1952)
@@ -168,7 +168,7 @@ final class MLDSA44Ed25519Tests: XCTestCase {
     }
 
     func testPureMLDSA87SeedRoundTripAndSignVerify() throws {
-        guard #available(macOS 26, *) else { throw XCTSkip("CryptoKit MLDSA requires macOS 26") }
+        guard #available(macOS 26, iOS 26, macCatalyst 26, visionOS 26, *) else { throw XCTSkip("CryptoKit MLDSA requires OS 26") }
         let key = try MLDSA87SSH.PrivateKey()
         XCTAssertEqual(key.seedRepresentation.count, 32)
         XCTAssertEqual(key.mldsaPublicKey.rawRepresentation.count, 2592)
@@ -242,12 +242,12 @@ final class MLDSA44Ed25519Tests: XCTestCase {
         SSHAlgorithms.all.registerPublicKeyAlgorithms()
         XCTAssertEqual(SSHKeyExchangeStateMachine.supportedServerHostKeyAlgorithms, [
             "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
-            "rsa-sha2-256", "ssh-mldsa44-ed25519",
+            "rsa-sha2-256", "ssh-mldsa44-ed25519", "ssh-mldsa87-p384",
         ])
         XCTAssertEqual(SSHKeyExchangeStateMachine.hostCertificateAlgorithms, [
             "ssh-ed25519-cert-v01@openssh.com", "ecdsa-sha2-nistp256-cert-v01@openssh.com",
             "ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com",
-            "ssh-mldsa44-ed25519-cert",
+            "ssh-mldsa44-ed25519-cert", "ssh-mldsa87-p384-cert",
         ])
         NIOSSHAlgorithms.registerPreferred(publicKey: LegacyMLDSA44Ed25519SSH.PublicKey.self,
                                           signature: LegacyMLDSA44Ed25519SSH.Signature.self)
@@ -257,7 +257,7 @@ final class MLDSA44Ed25519Tests: XCTestCase {
             "ssh-mldsa44-ed25519-cert-v01@openssh.com",
             "ssh-ed25519-cert-v01@openssh.com", "ecdsa-sha2-nistp256-cert-v01@openssh.com",
             "ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com",
-            "ssh-mldsa44-ed25519-cert",
+            "ssh-mldsa44-ed25519-cert", "ssh-mldsa87-p384-cert",
         ])
 
         NIOSSHAlgorithms.unregisterAlgorithms()
@@ -272,6 +272,7 @@ final class MLDSA44Ed25519Tests: XCTestCase {
             "ssh-mldsa44-ed25519-cert",
             "ssh-ed25519-cert-v01@openssh.com", "ecdsa-sha2-nistp256-cert-v01@openssh.com",
             "ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+            "ssh-mldsa87-p384-cert",
         ])
 
         NIOSSHAlgorithms.registerPreferred(publicKey: LegacyMLDSA44Ed25519SSH.PublicKey.self,
@@ -281,6 +282,7 @@ final class MLDSA44Ed25519Tests: XCTestCase {
             "ssh-mldsa44-ed25519-cert", "ssh-mldsa44-ed25519-cert-v01@openssh.com",
             "ssh-ed25519-cert-v01@openssh.com", "ecdsa-sha2-nistp256-cert-v01@openssh.com",
             "ecdsa-sha2-nistp384-cert-v01@openssh.com", "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+            "ssh-mldsa87-p384-cert",
         ])
     }
 

@@ -21,8 +21,16 @@ final class OpenSSHHybridInteropTests: XCTestCase {
         server = nil
     }
 
+    private var keyType = OpenSSHTestServer.KeyType.mldsa44Ed25519
+
     private func startServer(_ configuration: OpenSSHTestServer.Configuration = .init()) throws {
-        server = try OpenSSHTestServer.start(configuration)
+        keyType = configuration.keyType
+        do {
+            server = try OpenSSHTestServer.start(configuration)
+        } catch OpenSSHTestServer.StartError.unsupported(let what) where configuration.keyType == .mldsa87P384 {
+            // Builds through OpenSSH 10.6 predate this key type.
+            throw XCTSkip("This OpenSSH build does not support \(what)")
+        }
     }
 
     private var legacy: Bool { server.usesLegacyHybridNames }
@@ -43,6 +51,9 @@ final class OpenSSHHybridInteropTests: XCTestCase {
         _ = secret.readSSHBuffer() // algorithm
         _ = secret.readSSHBuffer() // public key
         let seeds = try XCTUnwrap(secret.readSSHBuffer())
+        if keyType == .mldsa87P384 {
+            return NIOSSHPrivateKey(custom: try MLDSA87P384SSH.PrivateKey(secretRepresentation: Data(seeds.readableBytesView)))
+        }
         if legacy {
             return NIOSSHPrivateKey(custom: try LegacyMLDSA44Ed25519SSH.PrivateKey(seedRepresentation: Data(seeds.readableBytesView)))
         }
@@ -112,6 +123,64 @@ final class OpenSSHHybridInteropTests: XCTestCase {
         try startServer()
         try await exerciseSession(certificate: true)
         assertStrictKeyExchange()
+    }
+
+    func testMLDSA87P384PlainUserAndHost() async throws {
+        try startServer(.init(keyType: .mldsa87P384))
+        try await exerciseSession(certificate: false)
+        assertStrictKeyExchange()
+    }
+
+    /// The certificate authority is an ML-DSA-87 + P-384 key as well.
+    func testMLDSA87P384CertifiedUserAndHost() async throws {
+        try startServer(.init(keyType: .mldsa87P384))
+        try await exerciseSession(certificate: true)
+        assertStrictKeyExchange()
+    }
+
+    /// OpenSSH must read a key file written from our private encoding and
+    /// derive the same public key from it.
+    func testOpenSSHReadsGeneratedMLDSA87P384KeyFile() throws {
+        try XCTSkipUnless(OpenSSHTestServer.supportsKey(MLDSA87P384SSH.algorithmName),
+                          "This OpenSSH build does not support composite ML-DSA-87 + P-384")
+        let key = try MLDSA87P384SSH.PrivateKey()
+        let line = String(openSSHPublicKey: NIOSSHPrivateKey(custom: key).publicKey)
+
+        var publicBlob = ByteBuffer()
+        publicBlob.writeSSHString(MLDSA87P384SSH.algorithmName)
+        _ = key.compositePublicKey.write(to: &publicBlob)
+        var secret = ByteBuffer()
+        secret.writeInteger(UInt32(0x0102_0304))
+        secret.writeInteger(UInt32(0x0102_0304))
+        secret.writeSSHString(MLDSA87P384SSH.algorithmName)
+        _ = key.compositePublicKey.write(to: &secret)
+        var secretField = ByteBuffer(bytes: key.secretRepresentation)
+        secret.writeSSHString(&secretField)
+        secret.writeSSHString("generated")
+        var pad: UInt8 = 1
+        while secret.readableBytes % 8 != 0 {
+            secret.writeInteger(pad)
+            pad += 1
+        }
+        var file = ByteBuffer()
+        file.writeString("openssh-key-v1\0")
+        file.writeSSHString("none")
+        file.writeSSHString("none")
+        file.writeSSHString("")
+        file.writeInteger(UInt32(1))
+        file.writeSSHString(&publicBlob)
+        file.writeSSHString(&secret)
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+            + Data(file.readableBytesView).base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
+            + "\n-----END OPENSSH PRIVATE KEY-----\n"
+
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("citadel-mldsa87-p384-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try pem.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+
+        let derived = try OpenSSHTestServer.publicKeyLine(ofPrivateKeyAt: url)
+        XCTAssertEqual(derived.split(separator: " ").prefix(2).joined(separator: " "), line)
     }
 
     func testAESCTRWithSHA256ETM() async throws {
@@ -271,6 +340,8 @@ final class OpenSSHHybridInteropTests: XCTestCase {
     // MARK: Shared session exercise
 
     private func exerciseSession(certificate: Bool) async throws {
+        // First: this registers the parsers the certificate and CA lines need.
+        let algorithms = try algorithms()
         let key = try privateKey()
         let auth: SSHAuthenticationMethod
         let validator: SSHHostKeyValidator
@@ -285,7 +356,7 @@ final class OpenSSHHybridInteropTests: XCTestCase {
 
         let client = try await SSHClient.connect(
             host: "127.0.0.1", port: server.port, authenticationMethod: auth,
-            hostKeyValidator: validator, reconnect: .never, algorithms: try algorithms(),
+            hostKeyValidator: validator, reconnect: .never, algorithms: algorithms,
             protocolOptions: certificate ? [.advertiseHostCertificateAlgorithms] : [],
             connectTimeout: .seconds(5), loginTimeout: .seconds(10))
         do {

@@ -198,6 +198,7 @@ public struct SSHAlgorithms: Sendable {
             (MLDSA44Ed25519SSH.PublicKey.self, MLDSA44Ed25519SSH.Signature.self),
             (LegacyMLDSA44Ed25519SSH.PublicKey.self, LegacyMLDSA44Ed25519SSH.Signature.self),
             (MLDSA44SSH.PublicKey.self, MLDSA44SSH.Signature.self),
+            (MLDSA87P384SSH.PublicKey.self, MLDSA87P384SSH.Signature.self),
         ]
         if #available(iOS 26, macOS 26, macCatalyst 26, visionOS 26, *) {
             publicKeys += [

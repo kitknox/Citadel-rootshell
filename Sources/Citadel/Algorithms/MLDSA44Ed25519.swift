@@ -59,8 +59,6 @@ public enum MLDSA44Ed25519Algorithm<Format: MLDSA44Ed25519WireFormat> {
     static var signatureLength: Int { mldsaSignatureLength + ed25519SignatureLength } // 2484
     static var seedRepresentationLength: Int { mldsaSeedLength + ed25519SeedLength } // 64
 
-    /// Fixed 32-byte domain separator prepended to every composite message.
-    static var compositeDomain: Data { Data("CompositeAlgorithmSignatures2025".utf8) }
     /// Algorithm label: second component of M' and the FIPS 204 context for the
     /// ML-DSA half.
     static var compositeLabel: Data { Data("COMPSIG-MLDSA44-Ed25519-SHA512".utf8) }
@@ -69,18 +67,7 @@ public enum MLDSA44Ed25519Algorithm<Format: MLDSA44Ed25519WireFormat> {
     /// SSH always signs with an empty application context (M' = 127 bytes);
     /// the parameter exists for the draft's test vectors.
     static func compositeMessage<D: DataProtocol>(for data: D, context: Data = Data()) -> Data {
-        precondition(context.count <= 255, "composite context must fit in one byte")
-        var hasher = SHA512()
-        hasher.update(data: data)
-        let digest = hasher.finalize()
-
-        var mPrime = Data(capacity: compositeDomain.count + compositeLabel.count + 1 + context.count + SHA512.byteCount)
-        mPrime.append(compositeDomain)
-        mPrime.append(compositeLabel)
-        mPrime.append(UInt8(context.count))
-        mPrime.append(context)
-        mPrime.append(contentsOf: digest)
-        return mPrime
+        CompositeSignatureMessage.make(label: compositeLabel, data: data, context: context)
     }
 
     // MARK: - Public key

@@ -9,18 +9,27 @@ import NIOPosix
 /// they skip when it is unset. Keys, certificates and the config live in a temporary directory
 /// that `stop()` removes, and the server only ever listens on 127.0.0.1.
 final class OpenSSHTestServer {
+    /// The composite key type used for the host key, the user key and, for
+    /// `mldsa87P384`, the certificate authority.
+    enum KeyType {
+        case mldsa44Ed25519
+        case mldsa87P384
+    }
+
     struct Configuration {
         var cipher = "aes256-gcm@openssh.com"
         var mac = "hmac-sha2-256-etm@openssh.com"
         /// Restricts sshd's KexAlgorithms, e.g. curve25519-sha256 to force a SHA-256 exchange hash.
         var kex: String?
         var rekeyLimit = "16K"
+        var keyType = KeyType.mldsa44Ed25519
 
-        init(cipher: String = "aes256-gcm@openssh.com", mac: String = "hmac-sha2-256-etm@openssh.com", kex: String? = nil, rekeyLimit: String = "16K") {
+        init(cipher: String = "aes256-gcm@openssh.com", mac: String = "hmac-sha2-256-etm@openssh.com", kex: String? = nil, rekeyLimit: String = "16K", keyType: KeyType = .mldsa44Ed25519) {
             self.cipher = cipher
             self.mac = mac
             self.kex = kex
             self.rekeyLimit = rekeyLimit
+            self.keyType = keyType
         }
     }
 
@@ -66,14 +75,27 @@ final class OpenSSHTestServer {
             throw StartError.unsupported(configuration.cipher)
         }
         let keyTypes = try query(binaries, "key")
-        let legacy = !keyTypes.contains("ssh-mldsa44-ed25519")
-        let algorithm = legacy ? "ssh-mldsa44-ed25519@openssh.com" : "ssh-mldsa44-ed25519"
-        let certificate = legacy ? "ssh-mldsa44-ed25519-cert-v01@openssh.com" : "ssh-mldsa44-ed25519-cert"
-        guard keyTypes.contains(algorithm) else {
-            throw StartError.unsupported("hybrid ML-DSA-44 + Ed25519")
+        let legacy: Bool
+        let algorithm: String
+        let certificate: String
+        switch configuration.keyType {
+        case .mldsa44Ed25519:
+            legacy = !keyTypes.contains("ssh-mldsa44-ed25519")
+            algorithm = legacy ? "ssh-mldsa44-ed25519@openssh.com" : "ssh-mldsa44-ed25519"
+            certificate = legacy ? "ssh-mldsa44-ed25519-cert-v01@openssh.com" : "ssh-mldsa44-ed25519-cert"
+            guard keyTypes.contains(algorithm) else {
+                throw StartError.unsupported("hybrid ML-DSA-44 + Ed25519")
+            }
+        case .mldsa87P384:
+            legacy = false
+            algorithm = "ssh-mldsa87-p384"
+            certificate = "ssh-mldsa87-p384-cert"
+            guard keyTypes.contains(algorithm) else {
+                throw StartError.unsupported("composite ML-DSA-87 + P-384")
+            }
         }
 
-        try generateFixtures(binaries: binaries, fixtures: fixtures)
+        try generateFixtures(binaries: binaries, fixtures: fixtures, keyType: configuration.keyType)
 
         let port = try reserveLoopbackPort()
         let config = fixtures.appendingPathComponent("sshd_config")
@@ -128,6 +150,16 @@ final class OpenSSHTestServer {
         fixtures.appendingPathComponent(name).path
     }
 
+    /// Whether the build knows a key algorithm, e.g. `ssh-mldsa87-p384`.
+    static func supportsKey(_ algorithm: String) throws -> Bool {
+        try query(XCTUnwrapBinaries(), "key").contains(algorithm)
+    }
+
+    /// The public key line `ssh-keygen -y` derives from a private key file.
+    static func publicKeyLine(ofPrivateKeyAt url: URL) throws -> String {
+        try keygen(XCTUnwrapBinaries(), ["-y", "-f", url.path]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     // MARK: Setup
 
     private static func XCTUnwrapBinaries() throws -> URL {
@@ -137,11 +169,18 @@ final class OpenSSHTestServer {
         return binaries
     }
 
-    private static func generateFixtures(binaries: URL, fixtures: URL) throws {
+    private static func generateFixtures(binaries: URL, fixtures: URL, keyType: KeyType) throws {
         let key = fixtures.appendingPathComponent("key").path
         let ca = fixtures.appendingPathComponent("ca").path
-        try keygen(binaries, ["-t", "mldsa44-ed25519", "-N", "", "-f", key])
-        try keygen(binaries, ["-t", "ed25519", "-N", "", "-f", ca])
+        switch keyType {
+        case .mldsa44Ed25519:
+            try keygen(binaries, ["-t", "mldsa44-ed25519", "-N", "", "-f", key])
+            try keygen(binaries, ["-t", "ed25519", "-N", "", "-f", ca])
+        case .mldsa87P384:
+            // A CA of the same type also covers composite certificate signatures.
+            try keygen(binaries, ["-t", "mldsa87-p384", "-N", "", "-f", key])
+            try keygen(binaries, ["-t", "mldsa87-p384", "-N", "", "-f", ca])
+        }
         try FileManager.default.copyItem(at: fixtures.appendingPathComponent("ca.pub"),
                                          to: fixtures.appendingPathComponent("key-ca.pub"))
 
