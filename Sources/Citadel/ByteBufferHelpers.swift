@@ -3,7 +3,13 @@ import Foundation
 
 extension ByteBuffer {
     mutating func writeSFTPDate(_ date: Date) {
-        writeInteger(UInt32(date.timeIntervalSince1970))
+        // SFTP v3 dates are UInt32 seconds; converting anything outside that range traps.
+        let seconds = date.timeIntervalSince1970
+        if seconds >= TimeInterval(UInt32.max) {
+            writeInteger(UInt32.max)
+        } else {
+            writeInteger(seconds > 0 ? UInt32(seconds) : 0)
+        }
     }
     
     mutating func readSFTPDate() -> Date? {
