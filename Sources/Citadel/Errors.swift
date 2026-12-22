@@ -45,11 +45,14 @@ public enum CitadelError: Error, LocalizedError {
     case channelCreationFailed
     case channelFailure
     case loginTimeout
+    case invalidPort
 
     public var errorDescription: String? {
         switch self {
         case .loginTimeout:
             return "SSH login timed out (handshake and authentication took too long)"
+        case .invalidPort:
+            return "Invalid port number"
         default:
             return nil
         }

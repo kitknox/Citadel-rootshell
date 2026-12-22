@@ -213,6 +213,23 @@ final class EndToEndTests: XCTestCase {
         try await client.close()
     }
 
+    /// An out-of-range port throws instead of trapping in DirectTCPIP.
+    func testJumpRejectsInvalidPort() async throws {
+        try await runTest(perform: { _, client in
+            for port in [-1, 0, 65536, 99999] {
+                do {
+                    _ = try await client.jump(to: SSHClientSettings(
+                        host: "localhost",
+                        port: port,
+                        authenticationMethod: { .passwordBased(username: "citadel", password: "test") },
+                        hostKeyValidator: .acceptAnything()
+                    ))
+                    XCTFail("Jump to port \(port) was not supposed to succeed")
+                } catch CitadelError.invalidPort {}
+            }
+        }, matchingError: { _ in false }, expectsFailure: false)
+    }
+
     func testSimpleSFTP() async throws {
         final class SFTP: SFTPDelegate, @unchecked /* for testing */ Sendable {
             var didCreateDirectory = false

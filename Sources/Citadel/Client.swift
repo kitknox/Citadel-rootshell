@@ -325,6 +325,8 @@ public final class SSHClient {
     }
 
     public func jump(to settings: SSHClientSettings) async throws -> SSHClient {
+        // DirectTCPIP stores the port as UInt16 and traps on anything larger.
+        guard (1...65535).contains(settings.port) else { throw CitadelError.invalidPort }
         let originatorAddress = try SocketAddress(ipAddress: "fe80::1", port: 22)
         let inboundChannelHandler = SSHClientInboundChannelHandler()
         let channel = try await self.createDirectTCPIPChannel(
