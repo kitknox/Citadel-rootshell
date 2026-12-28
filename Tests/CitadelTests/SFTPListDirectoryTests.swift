@@ -1,7 +1,7 @@
 import Foundation
 import NIO
 import XCTest
-import Citadel
+@testable import Citadel
 
 /// Drives the system `sftp-server` over plain pipes to check `listDirectory`:
 /// listings spanning several READDIR replies, relative paths, missing folders,
@@ -76,6 +76,28 @@ final class SFTPListDirectoryTests: XCTestCase {
         } catch let status as SFTPMessage.Status {
             XCTAssertEqual(status.errorCode, .noSuchFile)
         }
+    }
+
+    func testRefusesListingOverMemoryLimit() async throws {
+        for index in 0..<250 {
+            FileManager.default.createFile(atPath: "\(root!)/file-\(index)", contents: nil)
+        }
+        do {
+            _ = try await sftp.listDirectory(atPath: root, memoryLimit: 20_000)
+            XCTFail("A listing over the limit succeeded")
+        } catch SFTPError.directoryListingTooLarge {}
+
+        // The connection stays usable.
+        let names = try await sftp.listDirectory(atPath: root).flatMap(\.components)
+        XCTAssertEqual(names.count, 252)
+    }
+
+    func testListingMemoryCountsExtendedAttributes() {
+        var attributes = SFTPFileAttributes()
+        let plain = SFTPMessage.Name(requestId: 0, components: [.init(filename: "a", longname: "a", attributes: attributes)])
+        attributes.extended = [("key", String(repeating: "v", count: 10_000)), ("", "")]
+        let extended = SFTPMessage.Name(requestId: 0, components: [.init(filename: "a", longname: "a", attributes: attributes)])
+        XCTAssertEqual(SFTPClient.listingMemory(of: extended) - SFTPClient.listingMemory(of: plain), 10_003 + 128)
     }
 
     func testClosesDirectoryHandles() async throws {

@@ -138,6 +138,26 @@ public final class SFTPClient: Sendable {
     public func listDirectory(
         atPath path: String
     ) async throws -> [SFTPMessage.Name] {
+        try await listDirectory(atPath: path, memoryLimit: Self.maxListingMemory)
+    }
+
+    /// What one listing may hold (OpenSSH's MAX_DIRENT_MEM). The server decides when a
+    /// listing ends, so without a limit it could fill our memory.
+    static let maxListingMemory = 256 * 1024 * 1024
+
+    /// Approximate memory a reply takes, with a fixed part so empty replies count too.
+    static func listingMemory(of name: SFTPMessage.Name) -> Int {
+        name.components.reduce(1024) { total, component in
+            component.attributes.extended.reduce(
+                total + 64 + component.filename.utf8.count + component.longname.utf8.count
+            ) { $0 + 64 + $1.0.utf8.count + $1.1.utf8.count }
+        }
+    }
+
+    func listDirectory(
+        atPath path: String,
+        memoryLimit: Int
+    ) async throws -> [SFTPMessage.Name] {
         // Servers resolve relative paths and links in `opendir` themselves, so
         // the path goes straight to it. Canonicalising it first cost two
         // `realpath` round trips per listing; that is now only the fallback
@@ -167,6 +187,7 @@ public final class SFTPClient: Sendable {
         }
         
         var names = [SFTPMessage.Name]()
+        var memory = 0
         var response = try await sendRequest(
             .readdir(
                 .init(
@@ -177,6 +198,8 @@ public final class SFTPClient: Sendable {
         )
         
         while case .name(let name) = response {
+            memory += Self.listingMemory(of: name)
+            guard memory <= memoryLimit else { throw SFTPError.directoryListingTooLarge }
             names.append(name)
             response = try await sendRequest(
                 .readdir(

@@ -28,6 +28,8 @@ public enum SFTPError: Error {
     case errorStatus(SFTPMessage.Status)
     case unsupportedVersion(SFTPProtocolVersion)
     case invalidMessageLength(UInt32)
+    /// A folder listing passed the memory `listDirectory` will hold for one.
+    case directoryListingTooLarge
 }
 
 public enum CitadelError: Error, LocalizedError {
