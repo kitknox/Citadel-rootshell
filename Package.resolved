@@ -77,8 +77,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/kitknox/swift-nio-ssh-rootshell.git",
       "state" : {
-        "revision" : "c6056763ace7e760d172b08944d687532acb92eb",
-        "version" : "0.1.8"
+        "revision" : "c4a45f199e65ddd750dd8359ad3581518a665960",
+        "version" : "0.1.9"
       }
     },
     {
